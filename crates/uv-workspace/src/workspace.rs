@@ -1804,14 +1804,12 @@ impl VirtualProject {
     ///
     /// Assumes that the project name is unchanged in the updated [`PyProjectToml`].
     ///
-    /// The [`WorkspaceCache`] is passed to ensure the caller doesn't forget to clear it.
+    /// Callers that share a [`WorkspaceCache`] across the write are responsible for calling
+    /// [`WorkspaceCache::invalidate`] themselves before any subsequent re-discovery.
     pub fn update_member(
         self,
         pyproject_toml: PyProjectToml,
-        workspace_cache: &WorkspaceCache,
     ) -> Result<Option<Self>, WorkspaceError> {
-        // Invalidate the cached `pyproject.toml` for the updated member.
-        workspace_cache.invalidate(&self.root().join("pyproject.toml"));
         Ok(match self {
             Self::Project(project) => {
                 let Some(project) = project.update_member(pyproject_toml)? else {

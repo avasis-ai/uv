@@ -442,12 +442,12 @@ fn update_project(
     let content = toml.to_string();
     fs_err::write(pyproject_path, &content)?;
 
+    // Invalidate the cached `pyproject.toml` so any subsequent re-discovery reads from disk.
+    workspace_cache.invalidate(pyproject_path);
+
     // Update the `pyproject.toml` in-memory.
     let project = project
-        .update_member(
-            toml::from_str(&content).map_err(ProjectError::PyprojectTomlParse)?,
-            workspace_cache,
-        )?
+        .update_member(toml::from_str(&content).map_err(ProjectError::PyprojectTomlParse)?)?
         .ok_or(ProjectError::PyprojectTomlUpdate)?;
 
     Ok(project)
