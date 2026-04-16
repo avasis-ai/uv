@@ -178,7 +178,7 @@ pub struct Workspace {
     /// This table is overridden by the project indexes.
     indexes: Vec<Index>,
     /// The `pyproject.toml` of the workspace root.
-    pyproject_toml: PyProjectToml,
+    pyproject_toml: Arc<PyProjectToml>,
 }
 
 impl Workspace {
@@ -330,7 +330,7 @@ impl Workspace {
         if member.root == slf.install_path {
             // If the member is also the workspace root, update _both_ the member entry and the
             // root `pyproject.toml`.
-            let workspace_pyproject_toml = pyproject_toml.clone();
+            let workspace_pyproject_toml = Arc::new(pyproject_toml);
 
             // Refresh the workspace sources.
             let workspace_sources = workspace_pyproject_toml
@@ -342,7 +342,7 @@ impl Workspace {
                 .unwrap_or_default();
 
             // Set the `pyproject.toml` for the member.
-            member.pyproject_toml = pyproject_toml;
+            member.pyproject_toml = workspace_pyproject_toml.clone();
 
             // Recompute required_members with the updated data
             let required_members = Self::collect_required_members(
@@ -361,7 +361,7 @@ impl Workspace {
             Ok(Some(Arc::new(workspace)))
         } else {
             // Set the `pyproject.toml` for the member.
-            member.pyproject_toml = pyproject_toml;
+            member.pyproject_toml = Arc::new(pyproject_toml);
 
             // Recompute required_members with the updated member data
             let required_members =
@@ -866,7 +866,7 @@ impl Workspace {
     async fn build(
         workspace_root: PathBuf,
         workspace_definition: ToolUvWorkspace,
-        workspace_pyproject_toml: PyProjectToml,
+        workspace_pyproject_toml: Arc<PyProjectToml>,
         current_project: Option<WorkspaceMember>,
         options: &DiscoveryOptions,
         cache: &WorkspaceCache,
@@ -967,7 +967,7 @@ impl Workspace {
         // project. If it is the current project, it is added as such in the next step.
         if let Some(project) = &workspace_pyproject_toml.project {
             let pyproject_path = workspace_root.join("pyproject.toml");
-            let pyproject_toml = (*cache.read(&pyproject_path).await?).clone();
+            let pyproject_toml = cache.read(&pyproject_path).await?.clone();
             debug!(
                 "Adding root workspace member: `{}`",
                 workspace_root.simplified_display()
@@ -1037,7 +1037,7 @@ impl Workspace {
                 // Read the member `pyproject.toml`.
                 let pyproject_path = member_root.join("pyproject.toml");
                 let pyproject_toml = if let Some(cached) = cache.get(&pyproject_path) {
-                    (*cached).clone()
+                    cached.clone()
                 } else {
                     let contents = match fs_err::tokio::read_to_string(&pyproject_path).await {
                         Ok(contents) => contents,
@@ -1084,7 +1084,7 @@ impl Workspace {
                             return Err(err.into());
                         }
                     };
-                    (*cache.parse_and_insert(&pyproject_path, contents)?).clone()
+                    cache.parse_and_insert(&pyproject_path, contents)?.clone()
                 };
 
                 // Check if the current project is explicitly marked as unmanaged.
@@ -1317,7 +1317,7 @@ impl ProjectWorkspace {
     ) -> Result<Self, WorkspaceError> {
         // Read the current `pyproject.toml`.
         let pyproject_path = project_root.join("pyproject.toml");
-        let pyproject_toml = (*cache.read(&pyproject_path).await?).clone();
+        let pyproject_toml = cache.read(&pyproject_path).await?.clone();
 
         // It must have a `[project]` table.
         let project = pyproject_toml
@@ -1325,7 +1325,7 @@ impl ProjectWorkspace {
             .clone()
             .ok_or(WorkspaceError::MissingProject(pyproject_path))?;
 
-        Self::from_project(project_root, &project, &pyproject_toml, options, cache).await
+        Self::from_project(project_root, &project, pyproject_toml, options, cache).await
     }
 
     /// If the current directory contains a `pyproject.toml` with a `project` table, discover the
@@ -1338,13 +1338,13 @@ impl ProjectWorkspace {
         // Read the `pyproject.toml`.
         let pyproject_path = project_root.join("pyproject.toml");
         let pyproject_toml = if let Some(cached) = cache.get(&pyproject_path) {
-            (*cached).clone()
+            cached.clone()
         } else {
             let Ok(contents) = fs_err::tokio::read_to_string(&pyproject_path).await else {
                 // No `pyproject.toml`, but there may still be a `setup.py` or `setup.cfg`.
                 return Ok(None);
             };
-            (*cache.parse_and_insert(&pyproject_path, contents)?).clone()
+            cache.parse_and_insert(&pyproject_path, contents)?.clone()
         };
 
         // Extract the `[project]` metadata.
@@ -1353,7 +1353,7 @@ impl ProjectWorkspace {
             return Ok(None);
         };
 
-        match Self::from_project(project_root, &project, &pyproject_toml, options, cache).await {
+        match Self::from_project(project_root, &project, pyproject_toml, options, cache).await {
             Ok(workspace) => Ok(Some(workspace)),
             Err(WorkspaceError::NonWorkspace(_)) => Ok(None),
             Err(err) => Err(err),
@@ -1397,7 +1397,7 @@ impl ProjectWorkspace {
     async fn from_project(
         install_path: &Path,
         project: &Project,
-        project_pyproject_toml: &PyProjectToml,
+        project_pyproject_toml: Arc<PyProjectToml>,
         options: &DiscoveryOptions,
         cache: &WorkspaceCache,
     ) -> Result<Self, WorkspaceError> {
@@ -1441,7 +1441,7 @@ impl ProjectWorkspace {
         let current_project = WorkspaceMember {
             root: project_path.to_path_buf(),
             project: project.clone(),
-            pyproject_toml: Arc::new(project_pyproject_toml.clone()),
+            pyproject_toml: project_pyproject_toml.clone(),
         };
 
         let Some((workspace_root, workspace_definition, workspace_pyproject_toml)) = workspace
@@ -1458,7 +1458,7 @@ impl ProjectWorkspace {
             let required_members = Workspace::collect_required_members(
                 &current_project_as_members,
                 &workspace_sources,
-                project_pyproject_toml,
+                &project_pyproject_toml,
             )?;
 
             let workspace = Arc::new(Workspace {
@@ -1506,7 +1506,7 @@ async fn find_workspace(
     project_root: &Path,
     options: &DiscoveryOptions,
     cache: &WorkspaceCache,
-) -> Result<Option<(PathBuf, ToolUvWorkspace, PyProjectToml)>, WorkspaceError> {
+) -> Result<Option<(PathBuf, ToolUvWorkspace, Arc<PyProjectToml>)>, WorkspaceError> {
     // Skip 1 to ignore the current project itself.
     for workspace_root in project_root
         .ancestors()
@@ -1531,7 +1531,7 @@ async fn find_workspace(
         );
 
         // Read the `pyproject.toml`.
-        let pyproject_toml = (*cache.read(&pyproject_path).await?).clone();
+        let pyproject_toml = cache.read(&pyproject_path).await?.clone();
 
         return if let Some(workspace) = pyproject_toml
             .tool
@@ -1726,14 +1726,14 @@ impl VirtualProject {
 
         // Read the current `pyproject.toml`.
         let pyproject_path = project_root.join("pyproject.toml");
-        let pyproject_toml = (*cache.read(&pyproject_path).await?).clone();
+        let pyproject_toml = cache.read(&pyproject_path).await?.clone();
 
         if let Some(project) = pyproject_toml.project.as_ref() {
             // If the `pyproject.toml` contains a `[project]` table, it's a project.
             let project = ProjectWorkspace::from_project(
                 project_root,
                 project,
-                &pyproject_toml,
+                pyproject_toml.clone(),
                 options,
                 cache,
             )
@@ -1824,7 +1824,7 @@ impl VirtualProject {
                 // If this is a non-project workspace root, then by definition the root isn't a
                 // member, so we can just update the top-level `pyproject.toml`.
                 let workspace = Workspace {
-                    pyproject_toml,
+                    pyproject_toml: Arc::new(pyproject_toml),
                     ..(*workspace).clone()
                 };
                 Some(Self::NonProject(Arc::new(workspace)))
