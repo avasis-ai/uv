@@ -43,7 +43,6 @@ impl WorkspaceCache {
         self.parse_and_insert(path, contents)
     }
 
-    /// Retrieve the cached `pyproject.toml` for `path`, if any.
     fn get(&self, path: &Path) -> Option<Arc<PyProjectToml>> {
         self.pyproject_tomls
             .lock()
